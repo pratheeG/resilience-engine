@@ -52,19 +52,20 @@ def _check_python() -> list[str]:
 
 
 def _check_frontend() -> list[str]:
-    fe_dir = ROOT / "frontend"
-    if not (fe_dir / "package.json").exists():
-        print("React/TS: frontend/package.json not present yet (skipping).")
+    fe_dirs = [p for p in (ROOT / "frontend", ROOT / "app" / "frontend") if (p / "package.json").exists()]
+    if not fe_dirs:
+        print("React/TS: no frontend package.json present yet (skipping).")
         return []
     npx = shutil.which("npx")
     if not npx:
         return ["npx not found for frontend checks"]
     failures: list[str] = []
-    for label, cmd in [("tsc", [npx, "tsc", "--noEmit"]), ("eslint", [npx, "eslint", ".", "--max-warnings", "0"])]:
-        code, out = _run(cmd, fe_dir)
-        print(f"Frontend ({label}): {'PASS' if code == 0 else 'FAIL'}")
-        if code != 0:
-            failures.append(f"{label}:\n{out}")
+    for fe_dir in fe_dirs:
+        for label, cmd in [("tsc", [npx, "tsc", "--noEmit"]), ("eslint", [npx, "eslint", ".", "--max-warnings", "0"])]:
+            code, out = _run(cmd, fe_dir)
+            print(f"Frontend ({fe_dir.name}/{label}): {'PASS' if code == 0 else 'FAIL'}")
+            if code != 0:
+                failures.append(f"{fe_dir.name}/{label}:\n{out}")
     return failures
 
 

@@ -1,84 +1,51 @@
-import React, { useEffect, useState, useCallback } from 'react';
-import { fetchActuatorHealth } from '../services/api';
-import type { HealthStatus } from '../types';
+import React from 'react';
+import { POLL_INTERVAL_MS, useChaosHealth } from '../hooks/useChaosHealth';
 
-const POLL_INTERVAL_MS = 5000;
+const STATUS_STYLE = {
+  UP: { color: '#10b981', label: '● SYSTEM OPERATIONAL' },
+  DOWN: { color: '#ef4444', label: '● SERVICE DOWN' },
+  CHECKING: { color: '#f59e0b', label: '◌ CHECKING...' },
+} as const;
+
+interface StatProps {
+  label: string;
+  value: string | number;
+  color?: string;
+  small?: boolean;
+}
+
+const StatItem: React.FC<StatProps> = ({ label, value, color, small }) => (
+  <div className="chaos-stat">
+    <span className="chaos-stat-label">{label}</span>
+    <span
+      className="chaos-stat-value"
+      style={{ ...(color ? { color } : {}), ...(small ? { fontSize: '0.8rem' } : {}) }}
+    >
+      {value}
+    </span>
+  </div>
+);
 
 const ChaosStatus: React.FC = () => {
-  const [health, setHealth] = useState<HealthStatus>({ status: 'CHECKING' });
-  const [lastChecked, setLastChecked] = useState<Date | null>(null);
-  const [uptime, setUptime] = useState<number>(0);
-  const [checkCount, setCheckCount] = useState<number>(0);
-
-  const checkHealth = useCallback(async () => {
-    try {
-      const data = await fetchActuatorHealth();
-      setHealth(data);
-    } catch {
-      setHealth({ status: 'DOWN' });
-    } finally {
-      setLastChecked(new Date());
-      setCheckCount((c) => c + 1);
-      setUptime((u) => health.status === 'UP' ? u + POLL_INTERVAL_MS / 1000 : u);
-    }
-  }, [health.status]);
-
-  useEffect(() => {
-    checkHealth();
-    const interval = setInterval(checkHealth, POLL_INTERVAL_MS);
-    return () => clearInterval(interval);
-  }, [checkHealth]);
-
-  const statusColor = {
-    UP: '#10b981',
-    DOWN: '#ef4444',
-    CHECKING: '#f59e0b',
-  }[health.status];
-
-  const statusLabel = {
-    UP: '● SYSTEM OPERATIONAL',
-    DOWN: '● SERVICE DOWN',
-    CHECKING: '◌ CHECKING...',
-  }[health.status];
+  const { health, lastChecked, uptime, checkCount, checkHealth } = useChaosHealth();
+  const current = STATUS_STYLE[health.status];
+  const mongo = health.components?.mongo?.status ?? (health.status === 'CHECKING' ? '...' : health.status);
 
   return (
     <div className="chaos-status-card">
       <div className="chaos-status-header">
         <span className="chaos-status-title">⚡ Chaos Status Monitor</span>
-        <span className="chaos-status-badge" style={{ background: statusColor }}>
-          {statusLabel}
-        </span>
+        <span className="chaos-status-badge" style={{ background: current.color }}>{current.label}</span>
       </div>
-
       <div className="chaos-status-grid">
-        <div className="chaos-stat">
-          <span className="chaos-stat-label">MongoDB</span>
-          <span
-            className="chaos-stat-value"
-            style={{ color: health.components?.mongo?.status === 'UP' ? '#10b981' : statusColor }}
-          >
-            {health.components?.mongo?.status ?? (health.status === 'CHECKING' ? '...' : health.status)}
-          </span>
-        </div>
-        <div className="chaos-stat">
-          <span className="chaos-stat-label">Health Checks</span>
-          <span className="chaos-stat-value">{checkCount}</span>
-        </div>
-        <div className="chaos-stat">
-          <span className="chaos-stat-label">Uptime (s)</span>
-          <span className="chaos-stat-value">{Math.round(uptime)}</span>
-        </div>
-        <div className="chaos-stat">
-          <span className="chaos-stat-label">Last Polled</span>
-          <span className="chaos-stat-value" style={{ fontSize: '0.8rem' }}>
-            {lastChecked ? lastChecked.toLocaleTimeString() : '—'}
-          </span>
-        </div>
+        <StatItem label="MongoDB" value={mongo} color={mongo === 'UP' ? '#10b981' : current.color} />
+        <StatItem label="Health Checks" value={checkCount} />
+        <StatItem label="Uptime (s)" value={Math.round(uptime)} />
+        <StatItem label="Last Polled" value={lastChecked ? lastChecked.toLocaleTimeString() : '—'} small />
       </div>
-
       <div className="chaos-status-footer">
         <span>Polls every {POLL_INTERVAL_MS / 1000}s via <code>/actuator/health</code></span>
-        <button className="refresh-btn" onClick={checkHealth}>↺ Refresh</button>
+        <button className="refresh-btn" onClick={() => void checkHealth()}>↺ Refresh</button>
       </div>
     </div>
   );

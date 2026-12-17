@@ -1,91 +1,71 @@
-import React, { useEffect, useState, useCallback } from 'react';
-import toast from 'react-hot-toast';
-import { fetchAllProducts, deleteProduct } from '../services/api';
-import type { Product, ProductCategory } from '../types';
+import React, { useState } from 'react';
+import { useProducts } from '../hooks/useProducts';
+import type { Product } from '../types';
 import ProductCard from './ProductCard';
+import ProductControls from './ProductControls';
 
-const CATEGORIES: { label: string; value: ProductCategory }[] = [
-  { label: 'All', value: 'all' },
-  { label: '💻 Electronics', value: 'electronics' },
-  { label: '🪑 Furniture', value: 'furniture' },
-  { label: '📚 Books', value: 'books' },
-];
+interface ProductGridProps {
+  loading: boolean;
+  error: string | null;
+  items: Product[];
+  onRetry: () => void;
+  onDelete: (id: string) => void;
+}
+
+const ProductContent: React.FC<ProductGridProps> = ({ loading, error, items, onRetry, onDelete }) => {
+  if (loading) {
+    return (
+      <div className="skeleton-grid">
+        {Array.from({ length: 6 }).map((_, i) => (
+          <div key={i} className="skeleton-card" />
+        ))}
+      </div>
+    );
+  }
+  if (error) {
+    return (
+      <div className="error-state">
+        <span className="error-icon">⚠️</span>
+        <p>{error}</p>
+        <button className="refresh-btn primary" onClick={onRetry}>Retry</button>
+      </div>
+    );
+  }
+  if (items.length === 0) {
+    return (
+      <div className="empty-state">
+        <span className="empty-icon">📭</span>
+        <p>No products found.</p>
+      </div>
+    );
+  }
+  return (
+    <div className="product-grid">
+      {items.map((product) => (
+        <ProductCard key={product.id} product={product} onDelete={onDelete} />
+      ))}
+    </div>
+  );
+};
 
 const ProductList: React.FC = () => {
-  const [products, setProducts] = useState<Product[]>([]);
-  const [loading, setLoading] = useState<boolean>(true);
-  const [error, setError] = useState<string | null>(null);
-  const [category, setCategory] = useState<ProductCategory>('all');
+  const { products, loading, error, category, setCategory, loadProducts, handleDelete } = useProducts();
   const [search, setSearch] = useState<string>('');
-
-  const loadProducts = useCallback(async () => {
-    setLoading(true);
-    setError(null);
-    try {
-      const response = await fetchAllProducts(category !== 'all' ? category : undefined);
-      setProducts(response.data ?? []);
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Failed to load products';
-      setError(msg);
-      toast.error(msg);
-    } finally {
-      setLoading(false);
-    }
-  }, [category]);
-
-  useEffect(() => {
-    loadProducts();
-  }, [loadProducts]);
-
-  const handleDelete = async (id: string) => {
-    try {
-      await deleteProduct(id);
-      toast.success('Product deleted successfully');
-      setProducts((prev) => prev.filter((p) => p.id !== id));
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Failed to delete product';
-      toast.error(msg);
-    }
-  };
-
-  const filtered = products.filter((p) =>
-    p.name.toLowerCase().includes(search.toLowerCase()) ||
-    p.description?.toLowerCase().includes(search.toLowerCase())
+  const term = search.toLowerCase();
+  const filtered = products.filter(
+    (p) => p.name.toLowerCase().includes(term) || p.description?.toLowerCase().includes(term)
   );
 
   return (
     <section className="product-section">
-      {/* Controls */}
-      <div className="product-controls">
-        <div className="search-box">
-          <span className="search-icon">🔍</span>
-          <input
-            type="text"
-            placeholder="Search products..."
-            value={search}
-            onChange={(e) => setSearch(e.target.value)}
-            className="search-input"
-          />
-        </div>
-
-        <div className="category-tabs">
-          {CATEGORIES.map((cat) => (
-            <button
-              key={cat.value}
-              className={`category-tab ${category === cat.value ? 'active' : ''}`}
-              onClick={() => setCategory(cat.value)}
-            >
-              {cat.label}
-            </button>
-          ))}
-        </div>
-
-        <button className="refresh-btn primary" onClick={loadProducts} disabled={loading}>
-          {loading ? '⟳ Loading...' : '↺ Refresh'}
-        </button>
-      </div>
-
-      {/* Results summary */}
+      <ProductControls
+        search={search}
+        category={category}
+        loading={loading}
+        onSearchChange={setSearch}
+        onCategoryChange={setCategory}
+        onRefresh={() => void loadProducts()}
+      />
       <div className="results-summary">
         {!loading && !error && (
           <span>
@@ -93,42 +73,13 @@ const ProductList: React.FC = () => {
           </span>
         )}
       </div>
-
-      {/* Content */}
-      {loading && (
-        <div className="skeleton-grid">
-          {Array.from({ length: 6 }).map((_, i) => (
-            <div key={i} className="skeleton-card" />
-          ))}
-        </div>
-      )}
-
-      {!loading && error && (
-        <div className="error-state">
-          <span className="error-icon">⚠️</span>
-          <p>{error}</p>
-          <button className="refresh-btn primary" onClick={loadProducts}>Retry</button>
-        </div>
-      )}
-
-      {!loading && !error && filtered.length === 0 && (
-        <div className="empty-state">
-          <span className="empty-icon">📭</span>
-          <p>No products found.</p>
-        </div>
-      )}
-
-      {!loading && !error && filtered.length > 0 && (
-        <div className="product-grid">
-          {filtered.map((product) => (
-            <ProductCard
-              key={product.id}
-              product={product}
-              onDelete={handleDelete}
-            />
-          ))}
-        </div>
-      )}
+      <ProductContent
+        loading={loading}
+        error={error}
+        items={filtered}
+        onRetry={() => void loadProducts()}
+        onDelete={(id) => void handleDelete(id)}
+      />
     </section>
   );
 };
