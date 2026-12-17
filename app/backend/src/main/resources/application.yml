@@ -1,35 +1,39 @@
 server:
-  port: 8080
+  port: ${SERVER_PORT:8080}
 
 spring:
   application:
-    name: chaos-app
+    name: resilience-app
   data:
     mongodb:
-      uri: mongodb+srv://lang_ai_user:${DB_PASSWORD}@langgraph-test.unh8kt7.mongodb.net/?appName=langgraph-test
-      database: chaosdb
+      uri: ${MONGODB_URI}
+      database: ${MONGODB_DATABASE:chaosdb}
       auto-index-creation: true
 
 management:
   endpoints:
     web:
       exposure:
-        include: health,info,metrics,env
+        include: health,info,metrics
       base-path: /actuator
   endpoint:
     health:
-      show-details: always
-  info:
-    env:
+      show-details: when_authorized
+      probes:
+        enabled: true
+  health:
+    livenessstate:
+      enabled: true
+    readinessstate:
       enabled: true
 
 info:
   app:
-    name: Chaos Engineering POC
+    name: Resilience Engine Demo
     version: 1.0.0
-    description: Spring Boot + MongoDB demo for LitmusChaos experiments
+    description: Spring Boot + MongoDB target service
 
 logging:
   level:
-    com.chaos: DEBUG
+    com.chaos: INFO
     org.springframework.data.mongodb: INFO

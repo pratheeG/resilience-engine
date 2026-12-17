@@ -1,0 +1,6 @@
+apiVersion: v2
+name: resilience-app
+description: Helm chart for the Resilience Engine demo application (React frontend + Spring Boot backend) on GKE Autopilot
+type: application
+version: 0.1.0
+appVersion: "1.0.0"

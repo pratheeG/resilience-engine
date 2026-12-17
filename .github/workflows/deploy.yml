@@ -1,0 +1,173 @@
+name: Deploy App (Build, Push & Helm GKE)
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - "app/**"
+      - "charts/app/**"
+      - ".github/workflows/deploy.yml"
+  push:
+    branches: [main]
+    paths:
+      - "app/**"
+      - "charts/app/**"
+      - ".github/workflows/deploy.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  id-token: write
+
+env:
+  GCP_REGION: asia-south1
+  GKE_CLUSTER: resilience-engine-gke
+  REGISTRY_REPO: resilience-engine
+  K8S_NAMESPACE: resilience-engine
+  HELM_RELEASE: resilience-app
+
+jobs:
+  ci-checks:
+    name: Quality, Lint & SAST Checks
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Java 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+          cache: maven
+
+      - name: Backend Tests (Maven)
+        working-directory: app/backend
+        run: mvn -B test
+
+      - name: Setup Node 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+          cache: npm
+          cache-dependency-path: app/frontend/package-lock.json
+
+      - name: Frontend Typecheck, Lint & Build
+        working-directory: app/frontend
+        run: |
+          npm ci
+          npx tsc --noEmit
+          npx eslint . --max-warnings 0
+          npm run build
+
+      - name: Setup Python & Run SAST Metrics
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Frontend SAST Metrics Gate
+        run: python .agents/skills/sast-and-quality-gates/scripts/sast_metrics.py --path app/frontend/src
+
+      - name: Setup Helm
+        uses: azure/setup-helm@v4
+        with:
+          version: "v3.16.3"
+
+      - name: Helm Lint & Template Validation
+        run: |
+          helm lint --strict ./charts/app
+          helm template release-check ./charts/app >/dev/null
+
+  build-and-push:
+    name: Build & Push Images
+    needs: ci-checks
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Authenticate to GCP (OIDC WIF)
+        uses: google-github-actions/auth@v2
+        with:
+          workload_identity_provider: ${{ secrets.GCP_WIF_PROVIDER }}
+          service_account: ${{ secrets.GCP_DEPLOYER_SA }}
+
+      - name: Configure Docker for Artifact Registry
+        run: gcloud auth configure-docker "${{ env.GCP_REGION }}-docker.pkg.dev" --quiet
+
+      - name: Build & Push Backend Image
+        run: |
+          IMAGE="${{ env.GCP_REGION }}-docker.pkg.dev/${{ vars.GCP_PROJECT_ID }}/${{ env.REGISTRY_REPO }}/app-backend:${{ github.sha }}"
+          docker build -t "$IMAGE" ./app/backend
+          docker push "$IMAGE"
+
+      - name: Build & Push Frontend Image
+        run: |
+          IMAGE="${{ env.GCP_REGION }}-docker.pkg.dev/${{ vars.GCP_PROJECT_ID }}/${{ env.REGISTRY_REPO }}/app-frontend:${{ github.sha }}"
+          docker build -t "$IMAGE" ./app/frontend
+          docker push "$IMAGE"
+
+  deploy-gke:
+    name: Helm Deploy to GKE Autopilot
+    needs: build-and-push
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Authenticate to GCP (OIDC WIF)
+        uses: google-github-actions/auth@v2
+        with:
+          workload_identity_provider: ${{ secrets.GCP_WIF_PROVIDER }}
+          service_account: ${{ secrets.GCP_DEPLOYER_SA }}
+
+      - name: Get GKE Autopilot Credentials
+        uses: google-github-actions/get-gke-credentials@v2
+        with:
+          cluster_name: ${{ env.GKE_CLUSTER }}
+          location: ${{ env.GCP_REGION }}
+
+      - name: Setup Helm
+        uses: azure/setup-helm@v4
+        with:
+          version: "v3.16.3"
+
+      - name: Deploy Helm Chart
+        env:
+          MONGODB_URI: ${{ secrets.MONGODB_URI }}
+        run: |
+          REGISTRY="${{ env.GCP_REGION }}-docker.pkg.dev/${{ vars.GCP_PROJECT_ID }}/${{ env.REGISTRY_REPO }}"
+          SECRETS_FILE=$(mktemp)
+          trap 'rm -f "$SECRETS_FILE"' EXIT
+          jq -n --arg uri "${MONGODB_URI}" '{secrets: {mongodbUri: $uri}}' > "$SECRETS_FILE"
+          helm upgrade --install "${{ env.HELM_RELEASE }}" ./charts/app \
+            --namespace "${{ env.K8S_NAMESPACE }}" \
+            --create-namespace \
+            --atomic \
+            --wait \
+            --timeout 7m \
+            --values "$SECRETS_FILE" \
+            --set backend.image.repository="${REGISTRY}/app-backend" \
+            --set backend.image.tag="${{ github.sha }}" \
+            --set frontend.image.repository="${REGISTRY}/app-frontend" \
+            --set frontend.image.tag="${{ github.sha }}" \
+            --set frontend.service.loadBalancerIP="${{ vars.APP_STATIC_IP }}"
+
+      - name: Verify Pods & External IP
+        run: |
+          kubectl get pods -n "${{ env.K8S_NAMESPACE }}" -o wide
+          kubectl get svc -n "${{ env.K8S_NAMESPACE }}"
+          EXTERNAL_IP=""
+          for i in $(seq 1 30); do
+            EXTERNAL_IP=$(kubectl get svc "${{ env.HELM_RELEASE }}-frontend" -n "${{ env.K8S_NAMESPACE }}" -o jsonpath='{.status.loadBalancer.ingress[0].ip}' 2>/dev/null || true)
+            if [ -n "$EXTERNAL_IP" ]; then break; fi
+            sleep 10
+          done
+          echo "Application External IP: http://${EXTERNAL_IP}"
+          test -n "$EXTERNAL_IP"
+          curl -fsS --retry 6 --retry-delay 5 "http://${EXTERNAL_IP}/actuator/health"
+          curl -fsS --retry 3 --retry-delay 5 "http://${EXTERNAL_IP}/" >/dev/null

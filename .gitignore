@@ -24,6 +24,14 @@ npm-debug.log*
 *.tgz
 charts/*/charts/
 
+# Java / Maven & Terraform
+target/
+.terraform/
+*.tfstate
+*.tfstate.*
+tfplan
+
+
 # Environment & Secrets
 .env
 .env.*
