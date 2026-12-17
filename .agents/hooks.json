@@ -1,0 +1,16 @@
+{
+  "stack-lint-and-sast-gate": {
+    "PostToolUse": [
+      {
+        "matcher": "write_file|edit_file",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python ./hooks/lint_gate.py",
+            "timeout": 30
+          }
+        ]
+      }
+    ]
+  }
+}
