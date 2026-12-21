@@ -161,12 +161,90 @@ jobs:
           LITMUS_PORT=$(kubectl get svc chaos-litmus-frontend-service -n "${{ env.LITMUS_NAMESPACE }}" -o jsonpath='{.spec.ports[0].port}')
           LITMUS_URL="http://${LITMUS_IP}:${LITMUS_PORT}"
           echo "Litmus ChaosCenter UI: ${LITMUS_URL}"
+          echo "LITMUS_URL=${LITMUS_URL}" >> "$GITHUB_ENV"
           helm upgrade chaos litmuschaos/litmus \
             --namespace "${{ env.LITMUS_NAMESPACE }}" \
             --reuse-values \
             --set portal.server.graphqlServer.genericEnv.CHAOS_CENTER_UI_ENDPOINT="${LITMUS_URL}" \
             --wait \
             --timeout 5m
+
+      - name: Setup Litmus Project, Environment & Chaos Infrastructure
+        if: env.DEPLOY_LITMUS == 'true'
+        env:
+          LITMUS_USER: ${{ secrets.LITMUS_USERNAME || 'admin' }}
+          LITMUS_PASS: ${{ secrets.LITMUS_PASSWORD || 'litmus' }}
+          PROJECT_NAME: resilience-engine
+          ENV_NAME: ${{ vars.LITMUS_ENV || 'gcl' }}
+          INFRA_NAME: resilience-engine-infra
+        run: |
+          set -euo pipefail
+
+          # 1. Install litmusctl
+          LITMUSCTL_VERSION="v1.18.0"
+          curl -fsSL "https://litmusctl-production-bucket.s3.amazonaws.com/litmusctl-linux-amd64-${LITMUSCTL_VERSION}.tar.gz" | tar -xz
+          sudo mv litmusctl /usr/local/bin/
+
+          # 2. Authenticate to ChaosCenter (retry briefly in case server pod just restarted)
+          for i in $(seq 1 12); do
+            if litmusctl config set-account \
+              --endpoint "${LITMUS_URL}" \
+              --username "${LITMUS_USER}" \
+              --password "${LITMUS_PASS}"; then
+              break
+            fi
+            if [ "$i" -eq 12 ]; then
+              echo "::error::Failed to authenticate to ChaosCenter at ${LITMUS_URL}"
+              exit 1
+            fi
+            sleep 5
+          done
+
+          # 3. Get or Create Project: resilience-engine
+          PROJECT_ID=$(litmusctl get projects -o json | jq -r ".[] | select(.name==\"${PROJECT_NAME}\") | .projectID" | head -n1)
+          if [ -z "$PROJECT_ID" ]; then
+            litmusctl create project --name "${PROJECT_NAME}"
+            PROJECT_ID=$(litmusctl get projects -o json | jq -r ".[] | select(.name==\"${PROJECT_NAME}\") | .projectID" | head -n1)
+          fi
+          echo "Using PROJECT_ID=${PROJECT_ID}"
+
+          # 4. Get or Create Environment
+          ENV_ID=$(litmusctl get chaos-environments --project-id "${PROJECT_ID}" -o json | jq -r ".[] | select(.environmentID==\"${ENV_NAME}\" or .name==\"${ENV_NAME}\") | .environmentID" | head -n1)
+          if [ -z "$ENV_ID" ]; then
+            litmusctl create chaos-environment \
+              --project-id "${PROJECT_ID}" \
+              --name "${ENV_NAME}" \
+              --environment-id "${ENV_NAME}" \
+              --type "PROD"
+            ENV_ID="${ENV_NAME}"
+          fi
+          echo "Using ENV_ID=${ENV_ID}"
+
+          # 5. Connect Chaos Infrastructure (idempotent; recovers if cluster namespace was wiped)
+          EXISTING_INFRA=$(litmusctl get chaos-infra --project-id "${PROJECT_ID}" -o json | jq -r ".[] | select(.name==\"${INFRA_NAME}\") | .infraID" | head -n1)
+          if [ -n "$EXISTING_INFRA" ] && ! kubectl get deployment subscriber -n "${{ env.LITMUS_NAMESPACE }}" >/dev/null 2>&1; then
+            echo "Infra ${INFRA_NAME} (${EXISTING_INFRA}) exists in ChaosCenter but subscriber is missing in cluster; reconnecting..."
+            litmusctl disconnect chaos-infra --project-id "${PROJECT_ID}" --chaos-infra-id "${EXISTING_INFRA}"
+            EXISTING_INFRA=""
+          fi
+
+          if [ -z "$EXISTING_INFRA" ]; then
+            litmusctl connect chaos-infra \
+              --non-interactive \
+              --project-id "${PROJECT_ID}" \
+              --environment-id "${ENV_ID}" \
+              --installation-mode "cluster" \
+              --chaos-infra-name "${INFRA_NAME}" \
+              --chaos-infra-description "Chaos infra for ${PROJECT_NAME} (${ENV_NAME})" \
+              --platform-name "GKE" \
+              --namespace "${{ env.LITMUS_NAMESPACE }}" \
+              --service-account "litmus"
+          else
+            echo "Infrastructure ${INFRA_NAME} (${EXISTING_INFRA}) already registered and present."
+          fi
+
+          # 6. Verify subscriber deployment is ready
+          kubectl rollout status deployment/subscriber -n "${{ env.LITMUS_NAMESPACE }}" --timeout=120s
 
       - name: Deploy App Helm Chart
         env:
