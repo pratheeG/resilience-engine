@@ -8,7 +8,7 @@ locals {
 
   github_deployer_roles = toset([
     "roles/artifactregistry.repoAdmin",
-    "roles/container.developer",
+    "roles/container.admin",
   ])
 
   agent_workload_roles = toset([
