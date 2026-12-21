@@ -7,7 +7,7 @@ locals {
   ])
 
   github_deployer_roles = toset([
-    "roles/artifactregistry.writer",
+    "roles/artifactregistry.repoAdmin",
     "roles/container.developer",
   ])
 
@@ -71,6 +71,13 @@ resource "google_project_iam_member" "github_deployer" {
 
 resource "google_service_account_iam_member" "github_wif_binding" {
   service_account_id = google_service_account.github_deployer.name
+  role               = "roles/iam.workloadIdentityUser"
+  member             = "principalSet://iam.googleapis.com/${google_iam_workload_identity_pool.github.name}/attribute.repository/${var.github_repo}"
+}
+
+resource "google_service_account_iam_member" "terraform_wif_binding" {
+  count              = var.terraform_sa_email != "" ? 1 : 0
+  service_account_id = "projects/${var.project_id}/serviceAccounts/${var.terraform_sa_email}"
   role               = "roles/iam.workloadIdentityUser"
   member             = "principalSet://iam.googleapis.com/${google_iam_workload_identity_pool.github.name}/attribute.repository/${var.github_repo}"
 }

@@ -24,3 +24,9 @@ variable "agent_ksa_name" {
   type        = string
   default     = "resilience-agent"
 }
+
+variable "terraform_sa_email" {
+  description = "Optional Terraform SA email to bind to the GitHub WIF pool"
+  type        = string
+  default     = ""
+}

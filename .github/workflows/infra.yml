@@ -31,6 +31,7 @@ env:
   TF_VAR_project_id: ${{ vars.GCP_PROJECT_ID }}
   TF_VAR_region: asia-south1
   TF_VAR_github_repo: ${{ github.repository }}
+  TF_VAR_terraform_sa_email: ${{ secrets.GCP_TERRAFORM_SA }}
 
 jobs:
   terraform:

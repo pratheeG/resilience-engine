@@ -18,12 +18,13 @@ resource "google_project_service" "apis" {
 }
 
 module "iam" {
-  source          = "./modules/iam"
-  project_id      = var.project_id
-  environment     = var.environment
-  github_repo     = var.github_repo
-  agent_namespace = var.agent_namespace
-  agent_ksa_name  = var.agent_ksa_name
+  source             = "./modules/iam"
+  project_id         = var.project_id
+  environment        = var.environment
+  github_repo        = var.github_repo
+  agent_namespace    = var.agent_namespace
+  agent_ksa_name     = var.agent_ksa_name
+  terraform_sa_email = var.terraform_sa_email
 
   depends_on = [google_project_service.apis]
 }
