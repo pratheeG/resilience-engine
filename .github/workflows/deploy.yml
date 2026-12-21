@@ -180,9 +180,9 @@ jobs:
         run: |
           set -euo pipefail
 
-          # 1. Install litmusctl
-          LITMUSCTL_VERSION="v1.18.0"
-          curl -fsSL "https://litmusctl-production-bucket.s3.amazonaws.com/litmusctl-linux-amd64-${LITMUSCTL_VERSION}.tar.gz" | tar -xz
+          # 1. Install litmusctl from GitHub Releases
+          curl -fsSL "https://github.com/litmuschaos/litmusctl/releases/latest/download/litmusctl-linux-amd64.tar.gz" | tar -xz
+          chmod +x litmusctl
           sudo mv litmusctl /usr/local/bin/
 
           # 2. Authenticate to ChaosCenter (retry briefly in case server pod just restarted)
