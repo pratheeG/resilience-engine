@@ -9,3 +9,7 @@ output "github_wif_provider" {
 output "github_deployer_sa_email" {
   value = google_service_account.github_deployer.email
 }
+
+output "agent_workload_sa_email" {
+  value = google_service_account.agent_workload.email
+}

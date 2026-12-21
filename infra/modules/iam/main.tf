@@ -10,6 +10,12 @@ locals {
     "roles/artifactregistry.writer",
     "roles/container.developer",
   ])
+
+  agent_workload_roles = toset([
+    "roles/aiplatform.user",
+    "roles/logging.logWriter",
+    "roles/monitoring.metricWriter",
+  ])
 }
 
 resource "google_service_account" "gke_runtime" {
@@ -67,4 +73,23 @@ resource "google_service_account_iam_member" "github_wif_binding" {
   service_account_id = google_service_account.github_deployer.name
   role               = "roles/iam.workloadIdentityUser"
   member             = "principalSet://iam.googleapis.com/${google_iam_workload_identity_pool.github.name}/attribute.repository/${var.github_repo}"
+}
+
+resource "google_service_account" "agent_workload" {
+  account_id   = "resilience-${var.environment}-agent"
+  display_name = "Resilience Agent Workload SA (${var.environment})"
+  project      = var.project_id
+}
+
+resource "google_project_iam_member" "agent_workload" {
+  for_each = local.agent_workload_roles
+  project  = var.project_id
+  role     = each.value
+  member   = "serviceAccount:${google_service_account.agent_workload.email}"
+}
+
+resource "google_service_account_iam_member" "agent_workload_wi" {
+  service_account_id = google_service_account.agent_workload.name
+  role               = "roles/iam.workloadIdentityUser"
+  member             = "serviceAccount:${var.project_id}.svc.id.goog[${var.agent_namespace}/${var.agent_ksa_name}]"
 }

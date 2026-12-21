@@ -12,3 +12,15 @@ variable "github_repo" {
   description = "GitHub repository in owner/repo format"
   type        = string
 }
+
+variable "agent_namespace" {
+  description = "Kubernetes namespace for the agent pod"
+  type        = string
+  default     = "resilience-engine"
+}
+
+variable "agent_ksa_name" {
+  description = "Kubernetes ServiceAccount name for the agent pod"
+  type        = string
+  default     = "resilience-agent"
+}

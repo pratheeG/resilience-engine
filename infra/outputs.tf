@@ -27,3 +27,8 @@ output "github_deployer_sa" {
   description = "Service account email used by GitHub Actions"
   value       = module.iam.github_deployer_sa_email
 }
+
+output "agent_workload_sa_email" {
+  description = "GCP Service Account email bound via Workload Identity for the agent pod"
+  value       = module.iam.agent_workload_sa_email
+}

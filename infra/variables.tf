@@ -37,3 +37,15 @@ variable "deletion_protection" {
   type        = bool
   default     = false
 }
+
+variable "agent_namespace" {
+  description = "Kubernetes namespace hosting the resilience-agent workload"
+  type        = string
+  default     = "resilience-engine"
+}
+
+variable "agent_ksa_name" {
+  description = "Kubernetes ServiceAccount name bound to the agent GCP service account"
+  type        = string
+  default     = "resilience-agent"
+}
