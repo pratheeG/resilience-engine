@@ -1,4 +1,4 @@
-name: Deploy App (Build, Push & Helm GKE)
+name: Deploy App & Litmus (Build, Push & Helm GKE)
 
 on:
   pull_request:
@@ -32,7 +32,7 @@ env:
 
 jobs:
   ci-checks:
-    name: Quality, Lint & SAST Checks
+    name: App Quality, Lint & SAST Checks
     runs-on: ubuntu-latest
 
     steps:
@@ -65,7 +65,7 @@ jobs:
           npx eslint . --max-warnings 0
           npm run build
 
-      - name: Setup Python & Run SAST Metrics
+      - name: Setup Python & Run Frontend SAST Metrics
         uses: actions/setup-python@v5
         with:
           python-version: "3.11"
@@ -84,7 +84,7 @@ jobs:
           helm template release-check ./charts/app >/dev/null
 
   build-and-push:
-    name: Build & Push Images
+    name: Build & Push App Images
     needs: ci-checks
     if: github.event_name != 'pull_request'
     runs-on: ubuntu-latest
@@ -115,7 +115,7 @@ jobs:
           docker push "$IMAGE"
 
   deploy-gke:
-    name: Helm Deploy to GKE Autopilot
+    name: Helm Deploy App & Litmus to GKE
     needs: build-and-push
     runs-on: ubuntu-latest
 
@@ -151,12 +151,34 @@ jobs:
             --values ./charts/litmus/values.yaml \
             --wait \
             --timeout 7m
+          LITMUS_IP=""
+          for i in $(seq 1 30); do
+            LITMUS_IP=$(kubectl get svc chaos-litmus-frontend-service -n "${{ env.LITMUS_NAMESPACE }}" -o jsonpath='{.status.loadBalancer.ingress[0].ip}' 2>/dev/null || true)
+            if [ -n "$LITMUS_IP" ]; then break; fi
+            sleep 10
+          done
+          test -n "$LITMUS_IP"
+          LITMUS_PORT=$(kubectl get svc chaos-litmus-frontend-service -n "${{ env.LITMUS_NAMESPACE }}" -o jsonpath='{.spec.ports[0].port}')
+          LITMUS_URL="http://${LITMUS_IP}:${LITMUS_PORT}"
+          echo "Litmus ChaosCenter UI: ${LITMUS_URL}"
+          helm upgrade chaos litmuschaos/litmus \
+            --namespace "${{ env.LITMUS_NAMESPACE }}" \
+            --reuse-values \
+            --set portal.server.graphqlServer.genericEnv.CHAOS_CENTER_UI_ENDPOINT="${LITMUS_URL}" \
+            --wait \
+            --timeout 5m
 
       - name: Deploy App Helm Chart
         env:
           MONGODB_URI: ${{ secrets.MONGODB_URI }}
         run: |
           REGISTRY="${{ env.GCP_REGION }}-docker.pkg.dev/${{ vars.GCP_PROJECT_ID }}/${{ env.REGISTRY_REPO }}"
+          if helm status "${{ env.HELM_RELEASE }}" -n "${{ env.K8S_NAMESPACE }}" >/dev/null 2>&1; then
+            DEPLOYED=$(helm history "${{ env.HELM_RELEASE }}" -n "${{ env.K8S_NAMESPACE }}" -o json | jq '[.[] | select(.status == "deployed")] | length')
+            if [ "$DEPLOYED" -eq 0 ]; then
+              helm uninstall "${{ env.HELM_RELEASE }}" -n "${{ env.K8S_NAMESPACE }}"
+            fi
+          fi
           SECRETS_FILE=$(mktemp)
           trap 'rm -f "$SECRETS_FILE"' EXIT
           jq -n --arg uri "${MONGODB_URI}" '{secrets: {mongodbUri: $uri}}' > "$SECRETS_FILE"
@@ -193,3 +215,16 @@ jobs:
           test -n "$EXTERNAL_IP"
           curl -fsS --retry 6 --retry-delay 5 "http://${EXTERNAL_IP}/actuator/health"
           curl -fsS --retry 3 --retry-delay 5 "http://${EXTERNAL_IP}/" >/dev/null
+
+      - name: Prune Old App Images (Keep Latest 2)
+        run: |
+          REPO="${{ env.GCP_REGION }}-docker.pkg.dev/${{ vars.GCP_PROJECT_ID }}/${{ env.REGISTRY_REPO }}"
+          for pkg in app-backend app-frontend; do
+            DIGESTS=$(gcloud artifacts docker images list "${REPO}/${pkg}" \
+              --sort-by=~UPDATE_TIME \
+              --format="value(DIGEST)" | awk '!seen[$0]++' | tail -n +3)
+            for digest in $DIGESTS; do
+              echo "Deleting old image: ${REPO}/${pkg}@${digest}"
+              gcloud artifacts docker images delete "${REPO}/${pkg}@${digest}" --delete-tags --quiet
+            done
+          done
