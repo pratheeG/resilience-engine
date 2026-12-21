@@ -40,9 +40,11 @@ spec:
               protocol: TCP
           env:
             - name: BACKEND_HOST
-              value: {{ include "app.backend.fullname" . }}
+              value: "{{ include "app.backend.fullname" . }}.{{ .Release.Namespace }}.svc.cluster.local"
             - name: BACKEND_PORT
               value: {{ .Values.backend.service.port | quote }}
+            - name: NGINX_DNS_RESOLVER
+              value: "kube-dns.kube-system.svc.cluster.local"
           securityContext:
             allowPrivilegeEscalation: false
             readOnlyRootFilesystem: true
