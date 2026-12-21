@@ -1,0 +1,99 @@
+name: Infra Destroy (Terraform with Approval)
+
+on:
+  workflow_dispatch:
+    inputs:
+      confirm_destroy:
+        description: "Type DESTROY to confirm tearing down all Terraform-managed infrastructure"
+        required: true
+        type: string
+
+permissions:
+  contents: read
+  id-token: write
+
+env:
+  TF_WORKING_DIR: infra
+  TF_VAR_project_id: ${{ vars.GCP_PROJECT_ID }}
+  TF_VAR_region: asia-south1
+  TF_VAR_github_repo: ${{ github.repository }}
+  TF_VAR_terraform_sa_email: ${{ secrets.GCP_TERRAFORM_SA }}
+
+jobs:
+  plan-destroy:
+    name: Terraform Destroy Plan
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: ${{ env.TF_WORKING_DIR }}
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Validate Confirmation Input
+        run: |
+          if [ "${{ inputs.confirm_destroy }}" != "DESTROY" ]; then
+            echo "::error::Confirmation input must be exactly 'DESTROY'. Aborting."
+            exit 1
+          fi
+
+      - name: Authenticate to GCP (OIDC WIF)
+        uses: google-github-actions/auth@v2
+        with:
+          workload_identity_provider: ${{ secrets.GCP_WIF_PROVIDER }}
+          service_account: ${{ secrets.GCP_TERRAFORM_SA }}
+
+      - name: Setup Terraform
+        uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: "1.9.8"
+
+      - name: Terraform Init
+        run: terraform init -backend-config="bucket=${{ vars.TF_STATE_BUCKET }}"
+
+      - name: Terraform Destroy Plan
+        run: terraform plan -destroy -no-color -out=tfdestroy
+
+      - name: Upload Destroy Plan
+        uses: actions/upload-artifact@v4
+        with:
+          name: tfdestroy-plan
+          path: ${{ env.TF_WORKING_DIR }}/tfdestroy
+          retention-days: 1
+
+  destroy-apply:
+    name: Terraform Destroy Apply (Requires Approval)
+    needs: plan-destroy
+    runs-on: ubuntu-latest
+    environment: destroy-approval
+    defaults:
+      run:
+        working-directory: ${{ env.TF_WORKING_DIR }}
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Authenticate to GCP (OIDC WIF)
+        uses: google-github-actions/auth@v2
+        with:
+          workload_identity_provider: ${{ secrets.GCP_WIF_PROVIDER }}
+          service_account: ${{ secrets.GCP_TERRAFORM_SA }}
+
+      - name: Setup Terraform
+        uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: "1.9.8"
+
+      - name: Terraform Init
+        run: terraform init -backend-config="bucket=${{ vars.TF_STATE_BUCKET }}"
+
+      - name: Download Destroy Plan
+        uses: actions/download-artifact@v4
+        with:
+          name: tfdestroy-plan
+          path: ${{ env.TF_WORKING_DIR }}
+
+      - name: Terraform Destroy Apply
+        run: terraform apply -auto-approve tfdestroy
