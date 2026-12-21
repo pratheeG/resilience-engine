@@ -232,10 +232,19 @@ jobs:
           REPO="${{ env.GCP_REGION }}-docker.pkg.dev/${{ vars.GCP_PROJECT_ID }}/${{ env.REGISTRY_REPO }}"
           for pkg in app-backend app-frontend; do
             DIGESTS=$(gcloud artifacts docker images list "${REPO}/${pkg}" \
+              --include-tags \
+              --filter="tags:*" \
               --sort-by=~UPDATE_TIME \
               --format="value(DIGEST)" | awk '!seen[$0]++' | tail -n +3)
             for digest in $DIGESTS; do
-              echo "Deleting old image: ${REPO}/${pkg}@${digest}"
+              echo "Deleting old tagged image: ${REPO}/${pkg}@${digest}"
               gcloud artifacts docker images delete "${REPO}/${pkg}@${digest}" --delete-tags --quiet
+            done
+            UNTAGGED=$(gcloud artifacts docker images list "${REPO}/${pkg}" \
+              --include-tags \
+              --filter="-tags:*" \
+              --format="value(DIGEST)" | awk '!seen[$0]++')
+            for digest in $UNTAGGED; do
+              gcloud artifacts docker images delete "${REPO}/${pkg}@${digest}" --quiet 2>/dev/null || true
             done
           done
