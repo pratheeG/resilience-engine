@@ -172,6 +172,17 @@ jobs:
         env:
           MONGODB_URI: ${{ secrets.MONGODB_URI }}
         run: |
+          if [ -z "${MONGODB_URI}" ]; then
+            echo "::error::MONGODB_URI secret is empty. Ensure MONGODB_URI is set as a Repository secret."
+            exit 1
+          fi
+          case "${MONGODB_URI}" in
+            mongodb://*|mongodb+srv://*) ;;
+            *)
+              echo "::error::MONGODB_URI must start with mongodb:// or mongodb+srv:// (check for surrounding quotes or leading whitespace)."
+              exit 1
+              ;;
+          esac
           REGISTRY="${{ env.GCP_REGION }}-docker.pkg.dev/${{ vars.GCP_PROJECT_ID }}/${{ env.REGISTRY_REPO }}"
           if helm status "${{ env.HELM_RELEASE }}" -n "${{ env.K8S_NAMESPACE }}" >/dev/null 2>&1; then
             DEPLOYED=$(helm history "${{ env.HELM_RELEASE }}" -n "${{ env.K8S_NAMESPACE }}" -o json | jq '[.[] | select(.status == "deployed")] | length')
