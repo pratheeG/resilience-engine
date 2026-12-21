@@ -87,9 +87,3 @@ resource "google_project_iam_member" "agent_workload" {
   role     = each.value
   member   = "serviceAccount:${google_service_account.agent_workload.email}"
 }
-
-resource "google_service_account_iam_member" "agent_workload_wi" {
-  service_account_id = google_service_account.agent_workload.name
-  role               = "roles/iam.workloadIdentityUser"
-  member             = "serviceAccount:${var.project_id}.svc.id.goog[${var.agent_namespace}/${var.agent_ksa_name}]"
-}

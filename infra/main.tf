@@ -63,3 +63,11 @@ module "gke" {
 
   depends_on = [google_project_service.apis, module.network, module.iam]
 }
+
+resource "google_service_account_iam_member" "agent_workload_wi" {
+  service_account_id = module.iam.agent_workload_sa_name
+  role               = "roles/iam.workloadIdentityUser"
+  member             = "serviceAccount:${var.project_id}.svc.id.goog[${var.agent_namespace}/${var.agent_ksa_name}]"
+
+  depends_on = [module.gke]
+}

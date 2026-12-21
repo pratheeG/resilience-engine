@@ -13,3 +13,7 @@ output "github_deployer_sa_email" {
 output "agent_workload_sa_email" {
   value = google_service_account.agent_workload.email
 }
+
+output "agent_workload_sa_name" {
+  value = google_service_account.agent_workload.name
+}
