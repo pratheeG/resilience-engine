@@ -12,6 +12,13 @@ secrets:
 networkPolicy:
   enabled: true
 
+litmus:
+  enabled: true
+  namespace: litmus
+  chaosLabel: "true"
+  chaosServiceAccount: chaos-runner-sa
+  createClusterRbac: true
+
 backend:
   replicaCount: 1
   image:

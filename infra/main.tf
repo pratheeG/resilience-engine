@@ -6,6 +6,7 @@ locals {
     "iam.googleapis.com",
     "iamcredentials.googleapis.com",
     "cloudresourcemanager.googleapis.com",
+    "aiplatform.googleapis.com",
   ])
 }
 
@@ -17,10 +18,12 @@ resource "google_project_service" "apis" {
 }
 
 module "iam" {
-  source      = "./modules/iam"
-  project_id  = var.project_id
-  environment = var.environment
-  github_repo = var.github_repo
+  source          = "./modules/iam"
+  project_id      = var.project_id
+  environment     = var.environment
+  github_repo     = var.github_repo
+  agent_namespace = var.agent_namespace
+  agent_ksa_name  = var.agent_ksa_name
 
   depends_on = [google_project_service.apis]
 }
@@ -35,12 +38,12 @@ module "network" {
 }
 
 module "registry" {
-  source                = "./modules/registry"
-  project_id            = var.project_id
-  region                = var.region
-  registry_id           = var.registry_id
-  environment           = var.environment
-  gke_runtime_sa_email  = module.iam.gke_runtime_sa_email
+  source               = "./modules/registry"
+  project_id           = var.project_id
+  region               = var.region
+  registry_id          = var.registry_id
+  environment          = var.environment
+  gke_runtime_sa_email = module.iam.gke_runtime_sa_email
 
   depends_on = [google_project_service.apis]
 }

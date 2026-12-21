@@ -1,0 +1,11 @@
+# Values for upstream chart: litmuschaos/litmus
+# Mirrors chaos_engineering/k8s/litmus/deploy-litmus.ps1 adapted for GKE.
+
+portal:
+  frontend:
+    service:
+      type: LoadBalancer
+  server:
+    graphqlServer:
+      genericEnv:
+        CHAOS_CENTER_UI_ENDPOINT: "http://chaos-litmus-frontend-service.litmus.svc.cluster.local:9091"

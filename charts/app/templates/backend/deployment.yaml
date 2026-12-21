@@ -6,6 +6,9 @@ metadata:
     app.kubernetes.io/name: {{ include "app.backend.fullname" . }}
     app.kubernetes.io/instance: {{ .Release.Name }}
     app.kubernetes.io/component: backend
+    {{- if .Values.litmus.enabled }}
+    litmuschaos.io/chaos: {{ .Values.litmus.chaosLabel | quote }}
+    {{- end }}
     {{- include "app.labels" . | nindent 4 }}
 spec:
   replicas: {{ .Values.backend.replicaCount }}
@@ -19,6 +22,9 @@ spec:
         app.kubernetes.io/name: {{ include "app.backend.fullname" . }}
         app.kubernetes.io/instance: {{ .Release.Name }}
         app.kubernetes.io/component: backend
+        {{- if .Values.litmus.enabled }}
+        litmuschaos.io/chaos: {{ .Values.litmus.chaosLabel | quote }}
+        {{- end }}
         {{- include "app.labels" . | nindent 8 }}
     spec:
       serviceAccountName: {{ include "app.serviceAccountName" . }}

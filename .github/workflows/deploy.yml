@@ -6,12 +6,14 @@ on:
     paths:
       - "app/**"
       - "charts/app/**"
+      - "charts/litmus/**"
       - ".github/workflows/deploy.yml"
   push:
     branches: [main]
     paths:
       - "app/**"
       - "charts/app/**"
+      - "charts/litmus/**"
       - ".github/workflows/deploy.yml"
   workflow_dispatch:
 
@@ -24,7 +26,9 @@ env:
   GKE_CLUSTER: resilience-engine-gke
   REGISTRY_REPO: resilience-engine
   K8S_NAMESPACE: resilience-engine
+  LITMUS_NAMESPACE: litmus
   HELM_RELEASE: resilience-app
+  DEPLOY_LITMUS: "true"
 
 jobs:
   ci-checks:
@@ -136,7 +140,19 @@ jobs:
         with:
           version: "v3.16.3"
 
-      - name: Deploy Helm Chart
+      - name: Deploy LitmusChaos Helm Chart
+        if: env.DEPLOY_LITMUS == 'true'
+        run: |
+          helm repo add litmuschaos https://litmuschaos.github.io/litmus-helm/
+          helm repo update
+          helm upgrade --install chaos litmuschaos/litmus \
+            --namespace "${{ env.LITMUS_NAMESPACE }}" \
+            --create-namespace \
+            --values ./charts/litmus/values.yaml \
+            --wait \
+            --timeout 7m
+
+      - name: Deploy App Helm Chart
         env:
           MONGODB_URI: ${{ secrets.MONGODB_URI }}
         run: |
@@ -155,12 +171,18 @@ jobs:
             --set backend.image.tag="${{ github.sha }}" \
             --set frontend.image.repository="${REGISTRY}/app-frontend" \
             --set frontend.image.tag="${{ github.sha }}" \
-            --set frontend.service.loadBalancerIP="${{ vars.APP_STATIC_IP }}"
+            --set frontend.service.loadBalancerIP="${{ vars.APP_STATIC_IP }}" \
+            --set litmus.namespace="${{ env.LITMUS_NAMESPACE }}"
+          kubectl label namespace "${{ env.K8S_NAMESPACE }}" litmuschaos.io/chaos=true --overwrite
 
       - name: Verify Pods & External IP
         run: |
           kubectl get pods -n "${{ env.K8S_NAMESPACE }}" -o wide
           kubectl get svc -n "${{ env.K8S_NAMESPACE }}"
+          if [ "${{ env.DEPLOY_LITMUS }}" = "true" ]; then
+            kubectl get pods -n "${{ env.LITMUS_NAMESPACE }}" -o wide
+            kubectl get svc -n "${{ env.LITMUS_NAMESPACE }}"
+          fi
           EXTERNAL_IP=""
           for i in $(seq 1 30); do
             EXTERNAL_IP=$(kubectl get svc "${{ env.HELM_RELEASE }}-frontend" -n "${{ env.K8S_NAMESPACE }}" -o jsonpath='{.status.loadBalancer.ingress[0].ip}' 2>/dev/null || true)
