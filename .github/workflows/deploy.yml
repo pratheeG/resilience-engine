@@ -180,70 +180,93 @@ jobs:
         run: |
           set -euo pipefail
 
-          # 1. Install litmusctl from GitHub Releases
-          curl -fsSL "https://github.com/litmuschaos/litmusctl/releases/latest/download/litmusctl-linux-amd64.tar.gz" | tar -xz
-          chmod +x litmusctl
-          sudo mv litmusctl /usr/local/bin/
-
-          # 2. Authenticate to ChaosCenter (retry briefly in case server pod just restarted)
+          # 1. Login to ChaosCenter (retry briefly in case server pod just restarted)
+          TOKEN=""
           for i in $(seq 1 12); do
-            if litmusctl config set-account \
-              --endpoint "${LITMUS_URL}" \
-              --username "${LITMUS_USER}" \
-              --password "${LITMUS_PASS}"; then
-              break
-            fi
-            if [ "$i" -eq 12 ]; then
-              echo "::error::Failed to authenticate to ChaosCenter at ${LITMUS_URL}"
-              exit 1
-            fi
+            LOGIN_RESP=$(curl -sS -X POST "${LITMUS_URL}/auth/login" \
+              -H "Content-Type: application/json" \
+              -d "$(jq -n --arg u "$LITMUS_USER" --arg p "$LITMUS_PASS" '{username:$u,password:$p}')" || true)
+            TOKEN=$(echo "$LOGIN_RESP" | jq -r '.accessToken // empty' 2>/dev/null || true)
+            if [ -n "$TOKEN" ]; then break; fi
             sleep 5
           done
+          if [ -z "$TOKEN" ]; then
+            echo "::error::Failed to authenticate to ChaosCenter at ${LITMUS_URL}"
+            exit 1
+          fi
 
-          # 3. Get or Create Project: resilience-engine
-          PROJECT_ID=$(litmusctl get projects -o json | jq -r ".[] | select(.name==\"${PROJECT_NAME}\") | .projectID" | head -n1)
+          gql() {
+            local payload="$1"
+            local resp
+            resp=$(curl -fsS -X POST "${LITMUS_URL}/api/query" \
+              -H "Authorization: Bearer ${TOKEN}" \
+              -H "Referer: ${LITMUS_URL}/" \
+              -H "Content-Type: application/json" \
+              -d "$payload")
+            if echo "$resp" | jq -e '.errors != null and (.errors | length) > 0' >/dev/null 2>&1; then
+              echo "::error::ChaosCenter GraphQL error: $resp"
+              exit 1
+            fi
+            echo "$resp"
+          }
+
+          # 2. Get or Create Project: resilience-engine
+          PROJECT_ID=$(curl -fsS "${LITMUS_URL}/auth/list_projects" -H "Authorization: Bearer ${TOKEN}" \
+            | jq -r --arg n "$PROJECT_NAME" '.data.projects[]? | select(.name == $n) | .projectID' | head -n1)
           if [ -z "$PROJECT_ID" ]; then
-            litmusctl create project --name "${PROJECT_NAME}"
-            PROJECT_ID=$(litmusctl get projects -o json | jq -r ".[] | select(.name==\"${PROJECT_NAME}\") | .projectID" | head -n1)
+            PROJECT_ID=$(curl -fsS -X POST "${LITMUS_URL}/auth/create_project" \
+              -H "Authorization: Bearer ${TOKEN}" \
+              -H "Content-Type: application/json" \
+              -d "$(jq -n --arg n "$PROJECT_NAME" '{projectName:$n}')" \
+              | jq -r '.data.projectID')
           fi
           echo "Using PROJECT_ID=${PROJECT_ID}"
 
-          # 4. Get or Create Environment
-          ENV_ID=$(litmusctl get chaos-environments --project-id "${PROJECT_ID}" -o json | jq -r ".[] | select(.environmentID==\"${ENV_NAME}\" or .name==\"${ENV_NAME}\") | .environmentID" | head -n1)
+          # 3. Get or Create Environment
+          ENV_PAYLOAD=$(jq -n --arg pid "$PROJECT_ID" '{query:"query($pid: ID!) { listEnvironments(projectID: $pid) { environments { environmentID name } } }", variables:{pid:$pid}}')
+          ENV_ID=$(gql "$ENV_PAYLOAD" | jq -r --arg e "$ENV_NAME" '.data.listEnvironments.environments[]? | select(.environmentID == $e or .name == $e) | .environmentID' | head -n1)
           if [ -z "$ENV_ID" ]; then
-            litmusctl create chaos-environment \
-              --project-id "${PROJECT_ID}" \
-              --name "${ENV_NAME}" \
-              --environment-id "${ENV_NAME}" \
-              --type "PROD"
-            ENV_ID="${ENV_NAME}"
+            UNIQUE_ENV_ID="${PROJECT_ID:0:8}-${ENV_NAME}"
+            CREATE_ENV_PAYLOAD=$(jq -n --arg pid "$PROJECT_ID" --arg eid "$UNIQUE_ENV_ID" --arg e "$ENV_NAME" \
+              '{query:"mutation($pid: ID!, $req: CreateEnvironmentRequest!) { createEnvironment(projectID: $pid, request: $req) { environmentID } }", variables:{pid:$pid, req:{environmentID:$eid, name:$e, type:"PROD", description:("Chaos environment for " + $e)}}}')
+            ENV_ID=$(gql "$CREATE_ENV_PAYLOAD" | jq -r '.data.createEnvironment.environmentID')
           fi
           echo "Using ENV_ID=${ENV_ID}"
 
-          # 5. Connect Chaos Infrastructure (idempotent; recovers if cluster namespace was wiped)
-          EXISTING_INFRA=$(litmusctl get chaos-infra --project-id "${PROJECT_ID}" -o json | jq -r ".[] | select(.name==\"${INFRA_NAME}\") | .infraID" | head -n1)
-          if [ -n "$EXISTING_INFRA" ] && ! kubectl get deployment subscriber -n "${{ env.LITMUS_NAMESPACE }}" >/dev/null 2>&1; then
-            echo "Infra ${INFRA_NAME} (${EXISTING_INFRA}) exists in ChaosCenter but subscriber is missing in cluster; reconnecting..."
-            litmusctl disconnect chaos-infra --project-id "${PROJECT_ID}" --chaos-infra-id "${EXISTING_INFRA}"
-            EXISTING_INFRA=""
-          fi
+          # 4. Get or Register Chaos Infrastructure & Apply Manifest
+          INFRA_PAYLOAD=$(jq -n --arg pid "$PROJECT_ID" '{query:"query($pid: ID!) { listInfras(projectID: $pid) { infras { infraID name } } }", variables:{pid:$pid}}')
+          EXISTING_INFRA=$(gql "$INFRA_PAYLOAD" | jq -r --arg n "$INFRA_NAME" '.data.listInfras.infras[]? | select(.name == $n) | .infraID' | head -n1)
 
-          if [ -z "$EXISTING_INFRA" ]; then
-            litmusctl connect chaos-infra \
-              --non-interactive \
-              --project-id "${PROJECT_ID}" \
-              --environment-id "${ENV_ID}" \
-              --installation-mode "cluster" \
-              --chaos-infra-name "${INFRA_NAME}" \
-              --chaos-infra-description "Chaos infra for ${PROJECT_NAME} (${ENV_NAME})" \
-              --platform-name "GKE" \
-              --namespace "${{ env.LITMUS_NAMESPACE }}" \
-              --service-account "litmus"
+          CLUSTER_INFRA_ID=$(kubectl get secret subscriber-secret -n "${{ env.LITMUS_NAMESPACE }}" -o jsonpath='{.data.INFRA_ID}' 2>/dev/null | base64 -d 2>/dev/null || true)
+
+          MANIFEST=""
+          if [ -n "$EXISTING_INFRA" ] && [ "$CLUSTER_INFRA_ID" != "$EXISTING_INFRA" ]; then
+            echo "Infra ${INFRA_NAME} (${EXISTING_INFRA}) is missing or mismatched in cluster (cluster has '${CLUSTER_INFRA_ID}'); fetching manifest..."
+            MANIFEST_PAYLOAD=$(jq -n --arg pid "$PROJECT_ID" --arg iid "$EXISTING_INFRA" \
+              '{query:"query($pid: ID!, $iid: ID!, $upg: Boolean!) { getInfraManifest(projectID: $pid, infraID: $iid, upgrade: $upg) }", variables:{pid:$pid, iid:$iid, upg:false}}')
+            MANIFEST=$(gql "$MANIFEST_PAYLOAD" | jq -r '.data.getInfraManifest')
+          elif [ -z "$EXISTING_INFRA" ]; then
+            REG_PAYLOAD=$(jq -n \
+              --arg pid "$PROJECT_ID" \
+              --arg eid "$ENV_ID" \
+              --arg name "$INFRA_NAME" \
+              --arg ns "${{ env.LITMUS_NAMESPACE }}" \
+              --arg desc "Chaos infra for ${PROJECT_NAME} (${ENV_NAME})" \
+              '{query:"mutation($pid: ID!, $req: RegisterInfraRequest!) { registerInfra(projectID: $pid, request: $req) { infraID manifest } }", variables:{pid:$pid, req:{name:$name, environmentID:$eid, infrastructureType:"Kubernetes", infraScope:"cluster", infraNamespace:$ns, platformName:"GKE", serviceAccount:"litmus", infraNsExists:true, infraSaExists:false, skipSsl:false, description:$desc}}}')
+            MANIFEST=$(gql "$REG_PAYLOAD" | jq -r '.data.registerInfra.manifest')
           else
             echo "Infrastructure ${INFRA_NAME} (${EXISTING_INFRA}) already registered and present."
           fi
 
-          # 6. Verify subscriber deployment is ready
+          if [ -n "$MANIFEST" ]; then
+            MANIFEST_FILE=$(mktemp)
+            trap 'rm -f "$MANIFEST_FILE"' EXIT
+            printf '%s\n' "$MANIFEST" > "$MANIFEST_FILE"
+            kubectl apply -f "$MANIFEST_FILE"
+            kubectl rollout restart deployment/subscriber deployment/workflow-controller -n "${{ env.LITMUS_NAMESPACE }}"
+          fi
+
+          # 5. Wait for subscriber deployment to be ready
           kubectl rollout status deployment/subscriber -n "${{ env.LITMUS_NAMESPACE }}" --timeout=120s
 
       - name: Deploy App Helm Chart
